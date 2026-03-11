@@ -1,0 +1,68 @@
+# ATAC-seq Analysis: Sigmoid Colon vs Stomach
+# Hands-on session - MSc Omics Data Analysis
+# =========================================================
+
+Task 4
+# Preparing the directory and create folders to store bigBed data files and peaks analyses files
+mkdir -p data/bigBed.files data/bed.files analyses/peaks.analysis annotation
+
+#Retrieve from a newly generated metadata file ATAC-seq peaks (bigBed narrow, pseudoreplicated peaks, assembly GRCh38) for stomach and sigmoid_colon for the same donor used in the previous sections. 
+# Downloading ENCODE metadata using wget (ignoring SSL certificate issues on Mac)
+../bin/download.metadata.sh "https://www.encodeproject.org/metadata/?type=Experiment&replicates.library.biosample.donor.uuid=d370683e-81e7-473f-8475-7716d027849b&status=released&assembly=GRCh38&biosample_ontology.term_name=sigmoid+colon&biosample_ontology.term_name=stomach&assay_title=ATAC-seq"
+
+#Pseudoreplicated narrowPeak files for GRCh38 assembly identification
+grep -F "ATAC-seq" metadata.tsv |\
+grep -F "bigBed_narrowPeak" |\
+grep -F "pseudoreplicated_peaks" |\
+grep -F "GRCh38" |\
+awk 'BEGIN{FS=OFS="\t"}{print $1, $11, $23}' |\
+sort -k2,2 -k1,1r |\
+sort -k2,2 -u > analyses/bigBed.peaks.ids.txt
+
+# Obtain bigBed files from ENCODE servers using wget --no-check-certificate
+cut -f1 analyses/bigBed.peaks.ids.txt |\
+while read filename; do
+  wget --no-check-certificate -P data/bigBed.files "https://www.encodeproject.org/files/$filename/@@download/$filename.bigBed"
+done
+#I have to use (--no check certificate) because it wasn't working for my computer and permission issues
+
+#Make sure your md5sum values coincide with the ones provided by ENCODE.
+../bin/selectRows.sh <(cut -f1 analyses/bigBed.peaks.ids.txt) metadata.tsv |\
+cut -f1,46 > data/bigBed.files/md5sum.txt
+
+cat data/bigBed.files/md5sum.txt |\
+while read filename original_md5sum; do
+  md5 -q data/bigBed.files/"$filename".bigBed | awk -v f="$filename" -v o="$original_md5sum" '{print f, o, $1}'
+done > tmp && mv tmp data/bigBed.files/md5sum.txt
+
+# Checking for mismatches (returns empty)
+awk '$2!=$3' data/bigBed.files/md5sum.txt
+
+# Convert bigBed to BED format for downstream analysis with bedtools
+# I have used the mac-compatible binary in ../bin/
+cut -f1 analyses/bigBed.peaks.ids.txt |\
+while read filename; do
+  ../bin/bigBedToBed data/bigBed.files/"$filename".bigBed data/bed.files/"$filename".bed
+done
+
+# Genomic Annotations 
+# Syncing protein coding TSS and Gene Body annotations
+cp ../ChIP-seq/annotation/gencode.v24.protein.coding.non.redundant.TSS.bed annotation/
+cp ../ChIP-seq/annotation/gencode.v24.protein.coding.gene.body.bed annotation/
+
+
+# Check the number of peaks that intersect promoter regions (TSS)
+echo "Counting peaks at TSS regions..."
+cut -f-2 analyses/bigBed.peaks.ids.txt |\
+while read filename tissue; do
+  count=$(bedtools intersect -a data/bed.files/"$filename".bed -b annotation/gencode.v24.protein.coding.non.redundant.TSS.bed -u | wc -l)
+  echo "$tissue ($filename): $count"
+done
+
+#  Check the number of peaks that fall outside gene coordinates (whole gene body, not just the promoter regions
+echo "Counting peaks outside gene bodies..."
+cut -f-2 analyses/bigBed.peaks.ids.txt |\
+while read filename tissue; do
+  count=$(bedtools intersect -a data/bed.files/"$filename".bed -b annotation/gencode.v24.protein.coding.gene.body.bed -v | wc -l)
+  echo "$tissue ($filename): $count"
+done
